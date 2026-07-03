@@ -42,6 +42,27 @@ def _price(p) -> str:
     return f"{int(p):,} kr".replace(",", " ") if p else "—"
 
 
+def _core_facts(l: dict) -> list[str]:
+    """The shared 'price · boarea · tomt · rok' facts used by cards and popups."""
+    return [x for x in [
+        _price(l.get("price")),
+        f"{int(l['living_area'])} m²" if l.get("living_area") else None,
+        f"tomt {int(l['plot_area'])} m²" if l.get("plot_area") else None,
+        f"{l['rooms']:g} rok" if l.get("rooms") else None,
+    ] if x]
+
+
+def _decimate(coords: list, max_points: int = 40) -> list:
+    """Thin a polyline for display: keep at most ~max_points evenly-spaced points."""
+    if len(coords) <= max_points:
+        return coords
+    step = -(-len(coords) // max_points)  # ceil
+    thinned = coords[::step]
+    if thinned[-1] != coords[-1]:
+        thinned.append(coords[-1])
+    return thinned
+
+
 # --------------------------------------------------------------------------
 # Map marker helpers
 # --------------------------------------------------------------------------
@@ -53,12 +74,7 @@ def _popup_html(l: dict) -> str:
     if l.get("image_url"):
         img = (f'<img class="pop-img" src="{html.escape(l["image_url"])}" alt="" '
                f'loading="lazy">')
-    facts = " · ".join(x for x in [
-        _price(l.get("price")),
-        f"{int(l['living_area'])} m²" if l.get("living_area") else None,
-        f"tomt {int(l['plot_area'])} m²" if l.get("plot_area") else None,
-        f"{l['rooms']:g} rok" if l.get("rooms") else None,
-    ] if x)
+    facts = " · ".join(_core_facts(l))
     line2 = " · ".join(x for x in [
         html.escape(l.get("type") or ""),
         html.escape(l.get("municipality") or ""),
@@ -344,16 +360,10 @@ def _range_label(v: float) -> str:
 def _card(r) -> str:
     l = r.listing
     title = html.escape(l.get("title") or l.get("type") or "Bostad")
-    facts = " · ".join(
-        x for x in [
-            _price(l.get("price")),
-            f"{int(l['living_area'])} m²" if l.get("living_area") else None,
-            f"tomt {int(l['plot_area'])} m²" if l.get("plot_area") else None,
-            f"{l['rooms']:g} rok" if l.get("rooms") else None,
-            html.escape(l.get("type") or ""),
-            html.escape(f"{l.get('municipality') or ''}".strip()),
-        ] if x
-    )
+    facts = " · ".join(_core_facts(l) + [x for x in [
+        html.escape(l.get("type") or ""),
+        html.escape(f"{l.get('municipality') or ''}".strip()),
+    ] if x])
 
     def dist_span(label: str, icon: str, d) -> str:
         if d is None:
@@ -410,14 +420,22 @@ def create_app(cfg: Config) -> FastAPI:
         except ValueError:
             return None
 
+    trail_cache: dict[tuple, dict] = {}
+
     @app.get("/api/trails")
     def trails(s: float, w: float, n: float, e: float):
+        key = (round(s, 2), round(w, 2), round(n, 2), round(e, 2))
+        if key in trail_cache:
+            return trail_cache[key]
         with Database(cfg.db_path) as db:
             rows = db.trails_in_bbox(s, w, n, e)
         out: dict[str, list] = {"ski": [], "scooter": [], "downhill": [], "lift": []}
         for t in rows[:4000]:  # cap payload size
             if t["kind"] in out:
-                out[t["kind"]].append(t["coords"])
+                out[t["kind"]].append(_decimate(t["coords"]))
+        if len(trail_cache) > 64:
+            trail_cache.clear()
+        trail_cache[key] = out
         return out
 
     @app.get("/", response_class=HTMLResponse)

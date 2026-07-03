@@ -127,6 +127,21 @@ def load_matrix(db: Database, model_name: str) -> tuple[list[str], np.ndarray]:
     if not rows:
         return [], np.zeros((0, 0), dtype=np.float32)
     ids = [r["listing_id"] for r in rows]
-    dim = rows[0]["dim"]
     mat = np.vstack([_unpack(r["vector"], r["dim"]) for r in rows]).astype(np.float32)
     return ids, _normalize(mat)
+
+
+# In-memory cache of the loaded matrix, so we don't re-read/normalize every query.
+# Keyed by model; invalidated when the embeddings' (count, latest timestamp) changes.
+_MATRIX_CACHE: dict[str, tuple] = {}
+
+
+def load_matrix_cached(db: Database, model_name: str) -> tuple[list[str], np.ndarray]:
+    """Like load_matrix, but cached and rebuilt only when the embeddings change."""
+    sig = db.embeddings_signature(model_name)
+    cached = _MATRIX_CACHE.get(model_name)
+    if cached is not None and cached[0] == sig:
+        return cached[1], cached[2]
+    ids, matrix = load_matrix(db, model_name)
+    _MATRIX_CACHE[model_name] = (sig, ids, matrix)
+    return ids, matrix

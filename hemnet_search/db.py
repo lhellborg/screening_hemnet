@@ -54,9 +54,11 @@ CREATE TABLE IF NOT EXISTS embeddings (
 
 CREATE TABLE IF NOT EXISTS trails (
     id        INTEGER PRIMARY KEY AUTOINCREMENT,
-    kind      TEXT NOT NULL,                 -- 'ski' or 'scooter'
+    kind      TEXT NOT NULL,                 -- ski | scooter | downhill | lift
     name      TEXT,
-    geom_json TEXT NOT NULL                  -- JSON list of [lat, lon] points
+    geom_json TEXT NOT NULL,                 -- JSON list of [lat, lon] points
+    min_lat   REAL, min_lon REAL,            -- bounding box, for fast bbox prefilter
+    max_lat   REAL, max_lon REAL
 );
 
 CREATE TABLE IF NOT EXISTS saved (
@@ -67,6 +69,13 @@ CREATE TABLE IF NOT EXISTS saved (
 
 CREATE INDEX IF NOT EXISTS idx_listings_price ON listings(price);
 CREATE INDEX IF NOT EXISTS idx_listings_county ON listings(county);
+CREATE INDEX IF NOT EXISTS idx_listings_type ON listings(type);
+CREATE INDEX IF NOT EXISTS idx_listings_plot ON listings(plot_area);
+CREATE INDEX IF NOT EXISTS idx_listings_living ON listings(living_area);
+CREATE INDEX IF NOT EXISTS idx_listings_lat ON listings(lat);
+CREATE INDEX IF NOT EXISTS idx_geo_ski ON geo(dist_ski_m);
+CREATE INDEX IF NOT EXISTS idx_geo_scooter ON geo(dist_scooter_m);
+CREATE INDEX IF NOT EXISTS idx_embeddings_model ON embeddings(model);
 CREATE INDEX IF NOT EXISTS idx_trails_kind ON trails(kind);
 """
 
@@ -99,6 +108,27 @@ class Database:
         ):
             if name not in cols:
                 self.conn.execute(f"ALTER TABLE listings ADD COLUMN {name} {decl}")
+
+        # Trail bounding-box columns (for fast bbox prefilter) + backfill.
+        tcols = {r["name"] for r in self.conn.execute("PRAGMA table_info(trails)")}
+        added = False
+        for name in ("min_lat", "min_lon", "max_lat", "max_lon"):
+            if name not in tcols:
+                self.conn.execute(f"ALTER TABLE trails ADD COLUMN {name} REAL")
+                added = True
+        if added:
+            for row in self.conn.execute(
+                "SELECT id, geom_json FROM trails WHERE min_lat IS NULL"
+            ).fetchall():
+                lats = [c[0] for c in json.loads(row["geom_json"])]
+                lons = [c[1] for c in json.loads(row["geom_json"])]
+                self.conn.execute(
+                    "UPDATE trails SET min_lat=?, min_lon=?, max_lat=?, max_lon=? WHERE id=?",
+                    (min(lats), min(lons), max(lats), max(lons), row["id"]),
+                )
+        self.conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_trails_bbox ON trails(min_lat, max_lat, min_lon, max_lon)"
+        )
 
     # -- context manager ----------------------------------------------------
     def __enter__(self) -> "Database":
@@ -179,13 +209,21 @@ class Database:
         ).fetchall()
 
     def trails_in_bbox(self, s: float, w: float, n: float, e: float) -> list[dict]:
-        """Trails (ski/scooter) with at least one point inside the bbox."""
-        out: list[dict] = []
-        for row in self.conn.execute("SELECT kind, geom_json FROM trails"):
-            coords = json.loads(row["geom_json"])
-            if any(s <= lat <= n and w <= lon <= e for lat, lon in coords):
-                out.append({"kind": row["kind"], "coords": coords})
-        return out
+        """Trails overlapping the bbox. Uses the indexed bbox columns to avoid
+        JSON-parsing every trail's geometry — only survivors are parsed."""
+        rows = self.conn.execute(
+            "SELECT kind, geom_json FROM trails "
+            "WHERE max_lat >= ? AND min_lat <= ? AND max_lon >= ? AND min_lon <= ?",
+            (s, n, w, e),
+        ).fetchall()
+        return [{"kind": r["kind"], "coords": json.loads(r["geom_json"])} for r in rows]
+
+    def embeddings_signature(self, model: str) -> tuple[int, Optional[str]]:
+        """A cheap signature (count, latest timestamp) to detect embedding changes."""
+        r = self.conn.execute(
+            "SELECT COUNT(*) c, MAX(embedded_at) m FROM embeddings WHERE model = ?", (model,)
+        ).fetchone()
+        return (r["c"], r["m"])
 
     def set_taxering(self, listing_id: str, taxeringsvarde: Optional[int], fastighet: Optional[str] = None) -> None:
         if fastighet:
@@ -220,9 +258,12 @@ class Database:
         self.conn.execute("DELETE FROM trails")
 
     def add_trail(self, kind: str, name: Optional[str], coords: list[list[float]]) -> None:
+        lats = [c[0] for c in coords]
+        lons = [c[1] for c in coords]
         self.conn.execute(
-            "INSERT INTO trails (kind, name, geom_json) VALUES (?, ?, ?)",
-            (kind, name, json.dumps(coords)),
+            "INSERT INTO trails (kind, name, geom_json, min_lat, min_lon, max_lat, max_lon) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (kind, name, json.dumps(coords), min(lats), min(lons), max(lats), max(lons)),
         )
 
     def trails(self, kind: Optional[str] = None) -> list[sqlite3.Row]:

@@ -13,7 +13,7 @@ import numpy as np
 
 from .config import Config
 from .db import Database
-from .embed import Embedder, load_matrix
+from .embed import Embedder, load_matrix_cached
 
 
 @dataclass
@@ -112,7 +112,7 @@ def search(
     if not allowed:
         return []
 
-    ids, matrix = load_matrix(db, cfg.embeddings_model)
+    ids, matrix = load_matrix_cached(db, cfg.embeddings_model)
     have_embeddings = matrix.shape[0] > 0
 
     if query and have_embeddings:
@@ -126,16 +126,24 @@ def search(
         ranked = [(lid, 0.0) for lid in allowed]
 
     ranked = ranked[:limit]
+    if not ranked:
+        return []
+
+    # Fetch all the ranked listings in one query, then re-order in Python.
+    rank_ids = [lid for lid, _ in ranked]
+    placeholders = ",".join("?" for _ in rank_ids)
+    rows = db.conn.execute(
+        f"SELECT l.*, g.dist_ski_m, g.dist_scooter_m FROM listings l "
+        f"LEFT JOIN geo g ON g.listing_id = l.id WHERE l.id IN ({placeholders})",
+        rank_ids,
+    ).fetchall()
+    by_id = {r["id"]: dict(r) for r in rows}
+
     results: list[Result] = []
     for listing_id, score in ranked:
-        row = db.conn.execute(
-            "SELECT l.*, g.dist_ski_m, g.dist_scooter_m FROM listings l "
-            "LEFT JOIN geo g ON g.listing_id = l.id WHERE l.id = ?",
-            (listing_id,),
-        ).fetchone()
-        if row is None:
+        listing = by_id.get(listing_id)
+        if listing is None:
             continue
-        listing = dict(row)
         llm_answer = None
         if deep_read and cfg.ollama_enabled and query and listing.get("description"):
             llm_answer = _ollama_judge(cfg, query, listing["description"])

@@ -37,8 +37,18 @@ class BrowserClient(_BaseFetcher):
         # broker SPA pages that load taxeringsvärde client-side).
         self.render = render
         self.render_wait_ms = render_wait_ms
+        self._page_count = 0
+        self._consec_block = 0
+        self._recycle_every = 60   # relaunch the browser periodically
+        self._block_limit = 4      # ...and after this many blocks in a row
 
     # -- browser lifecycle --------------------------------------------------
+    def _recycle(self) -> None:
+        """Tear down the browser so the next _ensure() launches a fresh one.
+        Guards against a wedged browser stalling a long run."""
+        self.close()
+        self._consec_block = 0
+
     def _ensure(self):
         if self._context is not None:
             return
@@ -61,6 +71,9 @@ class BrowserClient(_BaseFetcher):
             locale="sv-SE",
             viewport={"width": 1280, "height": 900},
         )
+        # Hard caps so no Playwright op can block forever if the browser wedges.
+        self._context.set_default_navigation_timeout(60000)
+        self._context.set_default_timeout(45000)
 
     # -- robots -------------------------------------------------------------
     def _robots_text(self, robots_url: str) -> Optional[str]:
@@ -84,6 +97,9 @@ class BrowserClient(_BaseFetcher):
         return any(m in head for m in _CHALLENGE_MARKERS)
 
     def _fetch_raw(self, url: str) -> tuple[int, str]:
+        self._page_count += 1
+        if self._page_count % self._recycle_every == 0:
+            self._recycle()  # periodic fresh browser
         self._ensure()
         page = self._context.new_page()
         try:
@@ -106,11 +122,20 @@ class BrowserClient(_BaseFetcher):
                 html = page.content()
 
             if self._looks_like_challenge(html):
-                return 403, html
-            # Treat a resolved page as success even if the original status was a challenge code.
-            return (200 if status in (0, 403, 503) else status), html
+                result, blocked = (403, html), True
+            else:
+                # Treat a resolved page as success even if the status was a challenge code.
+                result, blocked = ((200 if status in (0, 403, 503) else status), html), False
         finally:
             page.close()
+
+        if blocked:
+            self._consec_block += 1
+            if self._consec_block >= self._block_limit:
+                self._recycle()  # a streak of blocks — start a fresh browser
+        else:
+            self._consec_block = 0
+        return result
 
     def close(self) -> None:
         try:
