@@ -114,13 +114,14 @@ without it.
 Objects come from two sources, merged into the same DB, map and search and tagged with a badge:
 - **Hemnet** — the main source (public listing pages).
 - **Areal.se** — a national broker of **skogs-/lantbruksfastigheter**; adds skog objects (with
-  `skog N ha` / `virkesförråd m³sk`) that Hemnet may not have. Fetch with `hemnet-search areal`
-  (also runs inside `ingest`). Areal publishes no coordinates, so its objects are **geocoded to
-  the area/kommun** (approximate) via OpenStreetMap Nominatim, cached in the DB. Configure under
-  `areal:` in `config.yaml`.
+  `skog N ha` / `virkesförråd m³sk`) that Hemnet may not have. Object URLs come from Areal's
+  **sitemap** (full inventory, newest first); **sold/inactive objects are skipped** (kept only
+  if they have an active price). Fetch with `hemnet-search areal` (also runs inside `ingest`;
+  `areal.max` in `config.yaml` caps objects per run). Areal publishes no coordinates, so objects
+  are **geocoded to the area/kommun** (approximate) via OpenStreetMap Nominatim, cached in the DB.
 
-Tips for skog: search fuzzy terms like `"skog och jakt, virkesförråd"` and filter **Typ = Gård**
-or a high **Min tomt**.
+Filter by **Källa** (Alla / Hemnet / Areal) in the UI. Tips for skog: search fuzzy terms like
+`"skog och jakt, virkesförråd"` and filter **Typ = Gård** or a high **Min tomt**.
 
 ## Map
 

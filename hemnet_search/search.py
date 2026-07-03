@@ -24,6 +24,7 @@ class Filters:
     min_plot_area: Optional[float] = None
     types: list[str] = field(default_factory=list)
     county: Optional[str] = None
+    source: Optional[str] = None
     max_dist_ski_m: Optional[float] = None
     max_dist_scooter_m: Optional[float] = None
 
@@ -61,6 +62,9 @@ def _apply_filters(db: Database, f: Filters) -> set[str]:
     if f.county:
         clauses.append("l.county LIKE ?")
         params.append(f"%{f.county}%")
+    if f.source:
+        clauses.append("l.source = ?")
+        params.append(f.source)
     if f.max_dist_ski_m is not None:
         clauses.append("g.dist_ski_m IS NOT NULL AND g.dist_ski_m <= ?")
         params.append(f.max_dist_ski_m)

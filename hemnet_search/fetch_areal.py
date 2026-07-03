@@ -20,7 +20,7 @@ from .geocode import geocode_place
 from .http import FetchBlocked
 
 BASE = "https://areal.se"
-INDEX = BASE + "/fastigheter-till-salu/"
+SITEMAP = BASE + "/fastighet-sitemap.xml"
 GEO_UA = "hemnet-search/0.1 (personal, non-commercial)"
 
 _OBJ_HREF = re.compile(r'href="(https?://areal\.se/fastighet/[^"#?]+?)"')
@@ -89,7 +89,10 @@ def parse_detail(html: str, url: str) -> Optional[dict[str, Any]]:
     # Facts block: "Kommun: X Objektstyp: Y Pris(idé): N SEK"
     kommun = re.search(r"Kommun:\s*(.+?)\s+(?:Objektstyp|Pris|Anbud|Video|Bilder)", text)
     objtyp = re.search(r"Objektstyp:\s*(.+?)\s+(?:Pris|Kommun|Anbud|Video|Bilder)", text)
-    price = re.search(r"Pris(?:idé)?:\s*([\d\s\xa0]+?)\s*(?:SEK|kr)\b", text)
+    price = re.search(r"(?:Pris(?:idé)?|Utgångspris|Accepterat pris):\s*([\d\s\xa0]+?)\s*(?:SEK|kr)\b", text)
+    price_val = _num(price.group(1)) if price else None
+    if price_val is None:
+        return None  # no active price → sold/inactive; skip
 
     # Best-effort forestry figures.
     areal_ha = re.search(r"(?:Total\s*areal|Totalareal|Areal|Landareal)\D{0,12}?([\d\s\xa0]{2,7}(?:,\d+)?)\s*ha\b", text)
@@ -122,7 +125,7 @@ def parse_detail(html: str, url: str) -> Optional[dict[str, Any]]:
         "url": url,
         "source": "areal",
         "type": (objtyp.group(1).strip() if objtyp else None) or "Skog",
-        "price": int(_num(price.group(1))) if price and _num(price.group(1)) else None,
+        "price": int(price_val),
         "plot_area": ha * 10000 if ha else None,
         "forest_ha": ha,
         "timber_m3sk": _num(timber.group(1)) if timber else None,
@@ -136,23 +139,27 @@ def parse_detail(html: str, url: str) -> Optional[dict[str, Any]]:
     }
 
 
-def index_object_urls(client: BrowserClient, max_pages: int, max_age: Optional[float]) -> list[str]:
-    urls: dict[str, None] = {}
-    for page in range(1, max_pages + 1):
-        url = INDEX if page == 1 else f"{INDEX}page/{page}/"
-        try:
-            html = client.get(url, max_age_seconds=max_age)
-        except FetchBlocked as exc:
-            print(f"[areal index p{page}] blocked: {exc}")
-            break
-        found = _OBJ_HREF.findall(html)
-        new = [u for u in found if u not in urls]
-        for u in found:
-            urls[u] = None
-        print(f"[areal index p{page}] {len(new)} new object urls (total {len(urls)})")
-        if not new:
-            break
-    return list(urls)
+def sitemap_urls(user_agent: str) -> list[str]:
+    """All Areal object URLs from the fastighet sitemap, newest first (by lastmod).
+
+    The sitemap holds the full history (incl. sold); we fetch newest-first and the
+    parser keeps only objects with an active price, so sold/inactive fall away."""
+    import httpx
+
+    try:
+        xml = httpx.get(SITEMAP, headers={"User-Agent": user_agent}, timeout=30.0,
+                        follow_redirects=True).text
+    except httpx.HTTPError as exc:
+        print(f"[areal sitemap] error: {exc}")
+        return []
+    entries = re.findall(
+        r"<loc>(https?://areal\.se/fastighet/[^<]+)</loc>\s*<lastmod>([^<]+)</lastmod>", xml
+    )
+    if not entries:
+        locs = re.findall(r"<loc>(https?://areal\.se/fastighet/[^<]+)</loc>", xml)
+        return locs
+    entries.sort(key=lambda e: e[1], reverse=True)
+    return [u for u, _ in entries]
 
 
 def ingest(
@@ -160,19 +167,22 @@ def ingest(
     db: Database,
     *,
     max_listings: Optional[int] = None,
-    max_pages: int = 20,
     refresh: bool = False,
 ) -> dict[str, int]:
-    """Fetch Areal objects, geocode, and upsert into the shared listings table."""
-    counts = {"urls": 0, "parsed": 0, "geocoded": 0, "blocked": 0}
+    """Fetch active Areal objects (from the sitemap, newest first), geocode, and
+    upsert into the shared listings table. Sold/inactive objects (no active price)
+    are skipped."""
+    counts = {"urls": 0, "parsed": 0, "geocoded": 0, "sold_skipped": 0, "blocked": 0}
     max_age = None if refresh else 24 * 3600
+
+    urls = sitemap_urls(cfg.fetch.user_agent)
+    counts["urls"] = len(urls)
+    print(f"[areal] {len(urls)} objects in sitemap (newest first)")
+    if max_listings:
+        urls = urls[:max_listings]
 
     client = BrowserClient(cfg.fetch, cfg.cache_dir, render=True)
     with client:
-        urls = index_object_urls(client, max_pages, max_age)
-        counts["urls"] = len(urls)
-        if max_listings:
-            urls = urls[:max_listings]
         for i, url in enumerate(urls, 1):
             try:
                 html = client.get(url, max_age_seconds=max_age)
@@ -182,6 +192,7 @@ def ingest(
                 continue
             row = parse_detail(html, url)
             if not row:
+                counts["sold_skipped"] += 1  # no active price → sold/inactive
                 continue
             area = row.pop("_area", None)
             coords = geocode_place(db, area, row.get("municipality"), GEO_UA)

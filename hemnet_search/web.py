@@ -314,6 +314,7 @@ PAGE = """<!doctype html>
     <div><label>Min boarea (m²)</label><input type="number" name="min_area" value="{min_area}" step="5" min="0"></div>
     <div><label>Min tomt (m²)</label><input type="number" name="min_plot" value="{min_plot}" step="100" min="0"></div>
     <div><label>Typ</label><select name="typ">{typeopts}</select></div>
+    <div><label>Källa</label><select name="kalla">{kallaopts}</select></div>
     <div>
       <label>Max avstånd till <b>skidspår</b>: <span class="rangeval" id="skival">{ski_label}</span></label>
       <input type="range" name="near_ski" id="near_ski" min="0" max="15" step="0.5" value="{near_ski}" oninput="updRange('ski')">
@@ -373,6 +374,14 @@ def _type_options(selected: str) -> str:
     for val, label in opts:
         sel = " selected" if val and val.lower() in selected.lower() else ""
         out.append(f'<option value="{html.escape(val)}"{sel}>{label}</option>')
+    return "".join(out)
+
+
+def _kalla_options(selected: str) -> str:
+    out = []
+    for val, label in [("", "Alla källor"), ("hemnet", "Hemnet"), ("areal", "Areal")]:
+        sel = " selected" if val == selected else ""
+        out.append(f'<option value="{val}"{sel}>{label}</option>')
     return "".join(out)
 
 
@@ -476,6 +485,7 @@ def create_app(cfg: Config) -> FastAPI:
         min_area: str = Query(""),
         min_plot: str = Query(""),
         typ: str = Query(""),
+        kalla: str = Query(""),
         near_ski: str = Query("0"),
         near_scooter: str = Query("0"),
     ) -> str:
@@ -488,12 +498,13 @@ def create_app(cfg: Config) -> FastAPI:
             min_living_area=_float(min_area),
             min_plot_area=_float(min_plot),
             types=[typ] if typ else [],
+            source=kalla or None,
             max_dist_ski_m=ski_km * 1000 if ski_km > 0 else None,
             max_dist_scooter_m=scooter_km * 1000 if scooter_km > 0 else None,
         )
         has_criteria = bool(q) or any([
             filters.max_price, filters.min_living_area, filters.min_plot_area,
-            filters.types, filters.max_dist_ski_m, filters.max_dist_scooter_m,
+            filters.types, filters.source, filters.max_dist_ski_m, filters.max_dist_scooter_m,
         ])
 
         results = []
@@ -527,6 +538,7 @@ def create_app(cfg: Config) -> FastAPI:
             min_area=html.escape(min_area),
             min_plot=html.escape(min_plot),
             typeopts=_type_options(typ),
+            kallaopts=_kalla_options(kalla),
             near_ski=html.escape(near_ski or "0"),
             near_scooter=html.escape(near_scooter or "0"),
             ski_label=_range_label(ski_km),

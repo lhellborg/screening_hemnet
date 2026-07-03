@@ -80,8 +80,8 @@ def cmd_areal(args, cfg: Config) -> int:
     from . import fetch_areal
 
     with Database(cfg.db_path) as db:
-        counts = fetch_areal.ingest(cfg, db, max_listings=args.max,
-                                    max_pages=cfg.areal_max_pages, refresh=args.refresh)
+        counts = fetch_areal.ingest(cfg, db, max_listings=args.max or cfg.areal_max,
+                                    refresh=args.refresh)
     print(f"\nareal done: {counts}")
     return 0
 
