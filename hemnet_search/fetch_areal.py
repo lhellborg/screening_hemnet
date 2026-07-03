@@ -120,6 +120,13 @@ def parse_detail(html: str, url: str) -> Optional[dict[str, Any]]:
     image_url = img.get("contentUrl") or img.get("url") or rel.get("thumbnailUrl")
     ha = _num(areal_ha.group(1)) if areal_ha else None
 
+    # Fastighetsbeteckning (e.g. "Markaryd Tiböke 1:13") — used for dedup vs Hemnet.
+    bet = re.search(
+        r"[Ff]astighet(?:en|sbeteckning)?\W{0,3}"
+        r"([A-ZÅÄÖ][\wÅÄÖåäö]+(?:[ \-][A-ZÅÄÖ0-9][\wÅÄÖåäö]+){0,3}[ \-]\d+:\d+)",
+        text,
+    )
+
     return {
         "id": f"areal:{slug}",
         "url": url,
@@ -131,6 +138,7 @@ def parse_detail(html: str, url: str) -> Optional[dict[str, Any]]:
         "timber_m3sk": _num(timber.group(1)) if timber else None,
         "municipality": kommun.group(1).strip() if kommun else None,
         "county": county,
+        "fastighet": bet.group(1).strip() if bet else None,
         "title": title,
         "description": desc,
         "image_url": image_url,

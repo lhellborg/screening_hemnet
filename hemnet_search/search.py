@@ -41,7 +41,7 @@ class Result:
 
 def _apply_filters(db: Database, f: Filters) -> set[str]:
     """Return the set of listing ids passing the structured filters."""
-    clauses = ["1=1"]
+    clauses = ["l.dup_of IS NULL"]  # hide objects deduped against another source
     params: list = []
     if f.max_price is not None:
         clauses.append("l.price IS NOT NULL AND l.price <= ?")

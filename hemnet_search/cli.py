@@ -86,6 +86,15 @@ def cmd_areal(args, cfg: Config) -> int:
     return 0
 
 
+def cmd_dedup(args, cfg: Config) -> int:
+    from .dedup import dedup
+
+    with Database(cfg.db_path) as db:
+        counts = dedup(db)
+    print(f"dedup done: {counts}")
+    return 0
+
+
 def cmd_enrich(args, cfg: Config) -> int:
     from .broker_enrich import enrich
 
@@ -106,6 +115,7 @@ def cmd_ingest(args, cfg: Config) -> int:
             cmd_areal(args, cfg)
         except Exception as exc:  # a source failure shouldn't abort the pipeline
             print(f"[areal] skipped: {exc}")
+        cmd_dedup(args, cfg)
     cmd_geo(args, cfg)
     cmd_embed(args, cfg)
     return 0
@@ -207,7 +217,10 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--refresh", action="store_true", help="Ignore cache, refetch")
     sp.set_defaults(func=cmd_areal)
 
-    sp = sub.add_parser("ingest", help="Full pipeline: fetch (Hemnet+Areal) -> geo -> embed")
+    sp = sub.add_parser("dedup", help="Flag Areal objects that duplicate a Hemnet object")
+    sp.set_defaults(func=cmd_dedup)
+
+    sp = sub.add_parser("ingest", help="Full pipeline: fetch (Hemnet+Areal) -> dedup -> geo -> embed")
     sp.add_argument("--max", type=int, help="Cap number of listings (for testing)")
     sp.add_argument("--refresh", action="store_true")
     sp.add_argument("--skip-download", action="store_true")

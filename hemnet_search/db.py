@@ -34,6 +34,7 @@ CREATE TABLE IF NOT EXISTS listings (
     source        TEXT NOT NULL DEFAULT 'hemnet',  -- hemnet | areal
     forest_ha     REAL,                      -- skogsmark/areal (hektar), best-effort
     timber_m3sk   REAL,                      -- virkesförråd (m³sk), best-effort
+    dup_of        TEXT,                      -- id of the kept listing this one duplicates
     first_seen    TEXT NOT NULL,
     last_seen     TEXT NOT NULL,
     raw_json      TEXT                       -- full original payload
@@ -118,6 +119,7 @@ class Database:
             ("source", "TEXT NOT NULL DEFAULT 'hemnet'"),
             ("forest_ha", "REAL"),
             ("timber_m3sk", "REAL"),
+            ("dup_of", "TEXT"),
         ):
             if name not in cols:
                 self.conn.execute(f"ALTER TABLE listings ADD COLUMN {name} {decl}")
@@ -222,7 +224,7 @@ class Database:
             "l.forest_ha, l.timber_m3sk, "
             "g.dist_ski_m, g.dist_scooter_m "
             "FROM listings l LEFT JOIN geo g ON g.listing_id = l.id "
-            "WHERE l.lat IS NOT NULL AND l.lon IS NOT NULL"
+            "WHERE l.lat IS NOT NULL AND l.lon IS NOT NULL AND l.dup_of IS NULL"
         ).fetchall()
 
     def trails_in_bbox(self, s: float, w: float, n: float, e: float) -> list[dict]:
@@ -279,6 +281,21 @@ class Database:
             self.conn.execute(
                 "UPDATE listings SET taxeringsvarde = ? WHERE id = ?", (taxeringsvarde, listing_id)
             )
+
+    # -- dedup --------------------------------------------------------------
+    def clear_duplicates(self) -> None:
+        self.conn.execute("UPDATE listings SET dup_of = NULL")
+
+    def mark_duplicate(self, dup_id: str, primary_id: str) -> None:
+        self.conn.execute("UPDATE listings SET dup_of = ? WHERE id = ?", (primary_id, dup_id))
+
+    def merge_forest_into(self, primary_id: str, forest_ha, timber_m3sk) -> None:
+        """Copy Areal forestry figures onto the kept listing where it lacks them."""
+        self.conn.execute(
+            "UPDATE listings SET forest_ha = COALESCE(forest_ha, ?), "
+            "timber_m3sk = COALESCE(timber_m3sk, ?) WHERE id = ?",
+            (forest_ha, timber_m3sk, primary_id),
+        )
 
     def listings_needing_taxering(self) -> list[sqlite3.Row]:
         return self.conn.execute(
