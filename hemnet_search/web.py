@@ -153,11 +153,11 @@ MAP_JS = """
     });
   });
   function highlight(id) {
+    // Highlight the matching card but DON'T scroll — stay on the map.
     var c = document.querySelector('.card[data-id="' + id + '"]');
     if (!c) return;
     document.querySelectorAll(".card.hl").forEach(function (x) { x.classList.remove("hl"); });
     c.classList.add("hl");
-    c.scrollIntoView({ behavior: "smooth", block: "center" });
   }
 
   // Trails overlay (loaded on demand for the current view)
@@ -429,8 +429,14 @@ def create_app(cfg: Config) -> FastAPI:
             return trail_cache[key]
         with Database(cfg.db_path) as db:
             rows = db.trails_in_bbox(s, w, n, e)
+        # If the view holds more trails than we want to ship, sample EVENLY across
+        # them (not the first N) so coverage is spread over the whole map, not a belt.
+        cap = 8000
+        if len(rows) > cap:
+            step = -(-len(rows) // cap)  # ceil
+            rows = rows[::step]
         out: dict[str, list] = {"ski": [], "scooter": [], "downhill": [], "lift": []}
-        for t in rows[:4000]:  # cap payload size
+        for t in rows:
             if t["kind"] in out:
                 out[t["kind"]].append(_decimate(t["coords"]))
         if len(trail_cache) > 64:
