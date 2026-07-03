@@ -50,6 +50,11 @@ ollama:
   url: "http://localhost:11434"
   model: "llama3.1"
 
+# --- Extra source: Areal.se (skogs-/lantbruksfastigheter, nationellt) -------
+areal:
+  enabled: true
+  max_pages: 20        # how many index pages to page through
+
 # --- Storage ----------------------------------------------------------------
 paths:
   db: "data/hemnet.sqlite"

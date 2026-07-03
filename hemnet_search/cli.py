@@ -76,6 +76,16 @@ def cmd_embed(args, cfg: Config) -> int:
     return 0
 
 
+def cmd_areal(args, cfg: Config) -> int:
+    from . import fetch_areal
+
+    with Database(cfg.db_path) as db:
+        counts = fetch_areal.ingest(cfg, db, max_listings=args.max,
+                                    max_pages=cfg.areal_max_pages, refresh=args.refresh)
+    print(f"\nareal done: {counts}")
+    return 0
+
+
 def cmd_enrich(args, cfg: Config) -> int:
     from .broker_enrich import enrich
 
@@ -87,10 +97,15 @@ def cmd_enrich(args, cfg: Config) -> int:
 
 
 def cmd_ingest(args, cfg: Config) -> int:
-    """Run the full pipeline: fetch -> geo -> embed."""
+    """Run the full pipeline: fetch (Hemnet + Areal) -> geo -> embed."""
     rc = cmd_fetch(args, cfg)
     if rc != 0:
         return rc
+    if cfg.areal_enabled:
+        try:
+            cmd_areal(args, cfg)
+        except Exception as exc:  # a source failure shouldn't abort the pipeline
+            print(f"[areal] skipped: {exc}")
     cmd_geo(args, cfg)
     cmd_embed(args, cfg)
     return 0
@@ -118,7 +133,8 @@ def cmd_search(args, cfg: Config) -> int:
 
     for i, r in enumerate(results, 1):
         l = r.listing
-        print(f"\n{i}. {l.get('title') or l.get('type') or 'Listing'}  "
+        print(f"\n{i}. [{(l.get('source') or 'hemnet').capitalize()}] "
+              f"{l.get('title') or l.get('type') or 'Listing'}  "
               f"[{l.get('type') or '?'}]  score={r.score:.3f}")
         print(f"   {_fmt_price(l.get('price'))} · "
               f"{l.get('living_area') or '—'} m² · "
@@ -186,7 +202,12 @@ def build_parser() -> argparse.ArgumentParser:
                     help="Fully render JS pages to catch values loaded client-side (slower)")
     sp.set_defaults(func=cmd_enrich)
 
-    sp = sub.add_parser("ingest", help="Full pipeline: fetch -> geo -> embed")
+    sp = sub.add_parser("areal", help="Fetch skogs-/lantbruksfastigheter from Areal.se")
+    sp.add_argument("--max", type=int, help="Cap number of objects (for testing)")
+    sp.add_argument("--refresh", action="store_true", help="Ignore cache, refetch")
+    sp.set_defaults(func=cmd_areal)
+
+    sp = sub.add_parser("ingest", help="Full pipeline: fetch (Hemnet+Areal) -> geo -> embed")
     sp.add_argument("--max", type=int, help="Cap number of listings (for testing)")
     sp.add_argument("--refresh", action="store_true")
     sp.add_argument("--skip-download", action="store_true")

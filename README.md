@@ -109,6 +109,19 @@ in `config.yaml`. Add `--deep` to a CLI search to have the model judge whether e
 candidate actually matches your question, with a one-line motivation. The tool works fully
 without it.
 
+## Sources (Hemnet + Areal)
+
+Objects come from two sources, merged into the same DB, map and search and tagged with a badge:
+- **Hemnet** — the main source (public listing pages).
+- **Areal.se** — a national broker of **skogs-/lantbruksfastigheter**; adds skog objects (with
+  `skog N ha` / `virkesförråd m³sk`) that Hemnet may not have. Fetch with `hemnet-search areal`
+  (also runs inside `ingest`). Areal publishes no coordinates, so its objects are **geocoded to
+  the area/kommun** (approximate) via OpenStreetMap Nominatim, cached in the DB. Configure under
+  `areal:` in `config.yaml`.
+
+Tips for skog: search fuzzy terms like `"skog och jakt, virkesförråd"` and filter **Typ = Gård**
+or a high **Min tomt**.
+
 ## Map
 
 The web UI shows the objects on a map (**Leaflet** + **OpenStreetMap** tiles — free, no API

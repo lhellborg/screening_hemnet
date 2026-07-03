@@ -30,7 +30,10 @@ CREATE TABLE IF NOT EXISTS listings (
     broker_url    TEXT,                      -- link to the broker's own listing page
     fastighet     TEXT,                      -- fastighetsbeteckning (best-effort)
     taxeringsvarde INTEGER,                  -- taxeringsvärde (SEK), from broker page
-    image_url     TEXT,                      -- listing photo (Hemnet CDN)
+    image_url     TEXT,                      -- listing photo
+    source        TEXT NOT NULL DEFAULT 'hemnet',  -- hemnet | areal
+    forest_ha     REAL,                      -- skogsmark/areal (hektar), best-effort
+    timber_m3sk   REAL,                      -- virkesförråd (m³sk), best-effort
     first_seen    TEXT NOT NULL,
     last_seen     TEXT NOT NULL,
     raw_json      TEXT                       -- full original payload
@@ -65,6 +68,13 @@ CREATE TABLE IF NOT EXISTS saved (
     listing_id TEXT PRIMARY KEY REFERENCES listings(id) ON DELETE CASCADE,
     note       TEXT,
     saved_at   TEXT
+);
+
+CREATE TABLE IF NOT EXISTS geocache (
+    query TEXT PRIMARY KEY,
+    lat   REAL,
+    lon   REAL,
+    ts    TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_listings_price ON listings(price);
@@ -105,6 +115,9 @@ class Database:
             ("fastighet", "TEXT"),
             ("taxeringsvarde", "INTEGER"),
             ("image_url", "TEXT"),
+            ("source", "TEXT NOT NULL DEFAULT 'hemnet'"),
+            ("forest_ha", "REAL"),
+            ("timber_m3sk", "REAL"),
         ):
             if name not in cols:
                 self.conn.execute(f"ALTER TABLE listings ADD COLUMN {name} {decl}")
@@ -176,6 +189,9 @@ class Database:
             "broker_url": row.get("broker_url"),
             "fastighet": row.get("fastighet"),
             "image_url": row.get("image_url"),
+            "source": row.get("source", "hemnet"),
+            "forest_ha": row.get("forest_ha"),
+            "timber_m3sk": row.get("timber_m3sk"),
             "first_seen": first_seen,
             "last_seen": now_iso(),
             "raw_json": json.dumps(row.get("raw") or {}, ensure_ascii=False),
@@ -202,7 +218,8 @@ class Database:
         return self.conn.execute(
             "SELECT l.id, l.title, l.type, l.price, l.lat, l.lon, l.taxeringsvarde, l.url, "
             "l.living_area, l.plot_area, l.rooms, l.build_year, l.energy_class, "
-            "l.fastighet, l.broker_url, l.municipality, l.image_url, "
+            "l.fastighet, l.broker_url, l.municipality, l.image_url, l.source, "
+            "l.forest_ha, l.timber_m3sk, "
             "g.dist_ski_m, g.dist_scooter_m "
             "FROM listings l LEFT JOIN geo g ON g.listing_id = l.id "
             "WHERE l.lat IS NOT NULL AND l.lon IS NOT NULL"
@@ -217,6 +234,33 @@ class Database:
             (s, n, w, e),
         ).fetchall()
         return [{"kind": r["kind"], "coords": json.loads(r["geom_json"])} for r in rows]
+
+    # -- geocode cache ------------------------------------------------------
+    def get_geocode(self, query: str) -> Optional[tuple[float, float]]:
+        r = self.conn.execute(
+            "SELECT lat, lon FROM geocache WHERE query = ?", (query,)
+        ).fetchone()
+        if r is None or r["lat"] is None:
+            return None
+        return (r["lat"], r["lon"])
+
+    def geocode_known(self, query: str) -> bool:
+        """True if we've already looked this query up (even a miss), to avoid re-querying."""
+        return self.conn.execute(
+            "SELECT 1 FROM geocache WHERE query = ?", (query,)
+        ).fetchone() is not None
+
+    def set_geocode(self, query: str, lat: Optional[float], lon: Optional[float]) -> None:
+        self.conn.execute(
+            "INSERT INTO geocache (query, lat, lon, ts) VALUES (?, ?, ?, ?) "
+            "ON CONFLICT(query) DO UPDATE SET lat=excluded.lat, lon=excluded.lon, ts=excluded.ts",
+            (query, lat, lon, now_iso()),
+        )
+
+    def set_listing_coords(self, listing_id: str, lat: float, lon: float) -> None:
+        self.conn.execute(
+            "UPDATE listings SET lat = ?, lon = ? WHERE id = ?", (lat, lon, listing_id)
+        )
 
     def embeddings_signature(self, model: str) -> tuple[int, Optional[str]]:
         """A cheap signature (count, latest timestamp) to detect embedding changes."""

@@ -42,6 +42,23 @@ def _price(p) -> str:
     return f"{int(p):,} kr".replace(",", " ") if p else "—"
 
 
+def _source_badge(l: dict) -> str:
+    src = (l.get("source") or "hemnet").lower()
+    if src == "areal":
+        return '<span class="src src-areal">Areal</span>'
+    return '<span class="src src-hemnet">Hemnet</span>'
+
+
+def _forest_facts(l: dict) -> list[str]:
+    """Skog-specific facts (Areal): areal in ha + virkesförråd."""
+    out = []
+    if l.get("forest_ha"):
+        out.append(f"{l['forest_ha']:g} ha")
+    if l.get("timber_m3sk"):
+        out.append(f"{int(l['timber_m3sk']):,} m³sk".replace(",", " "))
+    return out
+
+
 def _core_facts(l: dict) -> list[str]:
     """The shared 'price · boarea · tomt · rok' facts used by cards and popups."""
     return [x for x in [
@@ -89,22 +106,24 @@ def _popup_html(l: dict) -> str:
             d = l["price"] - l["taxeringsvarde"]
             tax += f' · pris − tax {"+" if d >= 0 else "−"}{abs(int(d)):,} kr'.replace(",", " ")
     fast = f'<div class="pop-sub">{html.escape(str(l["fastighet"]))}</div>' if l.get("fastighet") else ""
-    links = [f'<a href="{url}" target="_blank" rel="noopener">Hemnet ↗</a>']
+    src = (l.get("source") or "hemnet").lower()
+    links = [f'<a href="{url}" target="_blank" rel="noopener">{"Areal" if src == "areal" else "Hemnet"} ↗</a>']
     if l.get("broker_url"):
         links.append(f'<a href="{html.escape(l["broker_url"])}" target="_blank" rel="noopener">mäklarsida ↗</a>')
-    return (
-        f'<div class="pop">{img}'
-        f'<div class="pop-body">'
-        f'<div class="pop-title">{title}</div>'
-        f'<div class="pop-facts">{facts}</div>'
-        f'<div class="pop-sub">{line2}</div>'
-        f'<div class="pop-dist">{dist}</div>'
-        + (f'<div class="pop-sub">{tax}</div>' if tax else "")
-        + fast
-        + f'<div class="pop-links">{" · ".join(links)}</div>'
-        f'<div class="pop-note">ungefärligt läge</div>'
-        f'</div></div>'
-    )
+    forest = _forest_facts(l)
+    forest_html = f'<div class="pop-sub">skog {" · ".join(forest)}</div>' if forest else ""
+    body = "".join([
+        f'<div class="pop-title">{_source_badge(l)} {title}</div>',
+        f'<div class="pop-facts">{facts}</div>',
+        f'<div class="pop-sub">{line2}</div>',
+        forest_html,
+        f'<div class="pop-dist">{dist}</div>',
+        (f'<div class="pop-sub">{tax}</div>' if tax else ""),
+        fast,
+        f'<div class="pop-links">{" · ".join(links)}</div>',
+        '<div class="pop-note">ungefärligt läge</div>',
+    ])
+    return f'<div class="pop">{img}<div class="pop-body">{body}</div></div>'
 
 
 def _marker(l: dict, thr_ski: float, thr_scooter: float) -> dict:
@@ -273,6 +292,10 @@ PAGE = """<!doctype html>
   a.broker {{ display: inline-block; margin-top: 9px; font-size: 13px; color: #2b5d34; font-weight: 600; text-decoration: none; }}
   a.broker:hover {{ text-decoration: underline; }}
   .rel {{ float: right; font-size: 12px; color: #888; }}
+  .src {{ font-size: 11px; font-weight: 700; padding: 1px 7px; border-radius: 999px;
+       vertical-align: middle; letter-spacing: .02em; }}
+  .src-hemnet {{ background: #eef4ee; color: #2b5d34; }}
+  .src-areal {{ background: #fbeee0; color: #a5591b; }}
   footer {{ padding: 16px 24px; color: #888; font-size: 12px; }}
 </style></head>
 <body>
@@ -379,7 +402,9 @@ def _card(r) -> str:
         d = l["price"] - l["taxeringsvarde"]
         gap = ("pris − taxeringsvärde " + ("+" if d >= 0 else "−")
                + f"{abs(int(d)):,} kr".replace(",", " "))
+    forest = _forest_facts(l)
     extra = " · ".join(x for x in [
+        ("skog " + " · ".join(forest)) if forest else None,
         f"byggår {l['build_year']}" if l.get("build_year") else None,
         f"energiklass {html.escape(str(l['energy_class']))}" if l.get("energy_class") else None,
         f"taxeringsvärde {_price(l['taxeringsvarde'])}" if l.get("taxeringsvarde") else None,
@@ -392,7 +417,7 @@ def _card(r) -> str:
     snippet = html.escape((l.get("description") or "")[:300])
     llm = f'<div class="snippet">🤖 {html.escape(r.llm_answer)}</div>' if r.llm_answer else ""
     return f"""<div class="card" data-id="{html.escape(str(l.get('id')))}">{rel}
-      <h3><a class="listing" href="{html.escape(l.get('url') or '#')}" target="_blank" rel="noopener">{title}</a></h3>
+      <h3>{_source_badge(l)} <a class="listing" href="{html.escape(l.get('url') or '#')}" target="_blank" rel="noopener">{title}</a></h3>
       <div class="facts">{facts}</div>
       {extra_html}
       {dist}

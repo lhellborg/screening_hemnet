@@ -1,0 +1,196 @@
+"""Fetch and parse skogs-/lantbruksfastigheter from Areal.se.
+
+Areal is a WordPress site with no property REST API, so we read the public pages
+(via the shared BrowserClient) and parse the rendered facts. Areal publishes no
+coordinates, so we geocode the area/kommun to an approximate position. Objects are
+upserted into the same `listings` table as Hemnet, tagged `source = 'areal'`.
+"""
+
+from __future__ import annotations
+
+import html as _html
+import json
+import re
+from typing import Any, Optional
+
+from .browser import BrowserClient
+from .config import Config
+from .db import Database
+from .geocode import geocode_place
+from .http import FetchBlocked
+
+BASE = "https://areal.se"
+INDEX = BASE + "/fastigheter-till-salu/"
+GEO_UA = "hemnet-search/0.1 (personal, non-commercial)"
+
+_OBJ_HREF = re.compile(r'href="(https?://areal\.se/fastighet/[^"#?]+?)"')
+# Swedish counties (landskap/län tokens as they appear in slugs).
+_COUNTY_TOKENS = {
+    "jamtland": "Jämtland", "harjedalen": "Härjedalen", "dalarna": "Dalarna",
+    "gavleborg": "Gävleborg", "halsingland": "Hälsingland", "vasternorrland": "Västernorrland",
+    "angermanland": "Ångermanland", "medelpad": "Medelpad", "vasterbotten": "Västerbotten",
+    "varmland": "Värmland", "halland": "Halland", "skane": "Skåne", "smaland": "Småland",
+    "uppland": "Uppland", "sodermanland": "Södermanland", "narke": "Närke",
+    "vastergotland": "Västergötland", "ostergotland": "Östergötland", "bohuslan": "Bohuslän",
+    "norrbotten": "Norrbotten", "lappland": "Lappland", "blekinge": "Blekinge",
+    "gotland": "Gotland", "vastmanland": "Västmanland",
+}
+
+
+def _text(html: str) -> str:
+    return re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", html))
+
+
+def _num(s: Optional[str]) -> Optional[float]:
+    if not s:
+        return None
+    s = s.replace("\xa0", " ").replace(" ", "").replace(",", ".")
+    m = re.search(r"\d+(?:\.\d+)?", s)
+    return float(m.group()) if m else None
+
+
+def _slug(url: str) -> str:
+    return url.rstrip("/").rsplit("/", 1)[-1]
+
+
+def _title_from_slug(slug: str) -> str:
+    return slug.replace("-", " ").strip().capitalize()
+
+
+def _ld_graph(html: str) -> list[dict]:
+    m = re.search(
+        r'<script[^>]*type=[\'"]application/ld\+json[\'"][^>]*>(.*?)</script>', html, re.DOTALL
+    )
+    if not m:
+        return []
+    try:
+        data = json.loads(m.group(1))
+    except json.JSONDecodeError:
+        return []
+    return data.get("@graph", [data]) if isinstance(data, dict) else []
+
+
+def parse_detail(html: str, url: str) -> Optional[dict[str, Any]]:
+    slug = _slug(url)
+    text = _text(html)
+    graph = _ld_graph(html)
+
+    def node_of(*types):
+        for nd in graph:
+            t = nd.get("@type")
+            t = t if isinstance(t, list) else [t]
+            if any(x in t for x in types):
+                return nd
+        return {}
+
+    rel = node_of("RealEstateListing", "WebPage")
+    img = node_of("ImageObject")
+
+    # Facts block: "Kommun: X Objektstyp: Y Pris(idé): N SEK"
+    kommun = re.search(r"Kommun:\s*(.+?)\s+(?:Objektstyp|Pris|Anbud|Video|Bilder)", text)
+    objtyp = re.search(r"Objektstyp:\s*(.+?)\s+(?:Pris|Kommun|Anbud|Video|Bilder)", text)
+    price = re.search(r"Pris(?:idé)?:\s*([\d\s\xa0]+?)\s*(?:SEK|kr)\b", text)
+
+    # Best-effort forestry figures.
+    areal_ha = re.search(r"(?:Total\s*areal|Totalareal|Areal|Landareal)\D{0,12}?([\d\s\xa0]{2,7}(?:,\d+)?)\s*ha\b", text)
+    timber = re.search(r"([\d\s\xa0]{2,9})\s*m³sk\b", text)
+
+    # County token from the slug (e.g. ...-jamtland-ragunda).
+    county = None
+    for tok, name in _COUNTY_TOKENS.items():
+        if re.search(rf"\b{tok}\b", slug):
+            county = name
+            break
+
+    title = rel.get("name") or _title_from_slug(slug)
+    if title and title.lower().endswith("- areal"):
+        title = title[:-7].strip()
+
+    # Description: the prose after the facts nav; keep the skog/virkesförråd text (good for search).
+    desc = None
+    if " Karta " in text:
+        desc = text.split(" Karta ", 1)[1]
+    elif "Fastighetsuppgifter" in text:
+        desc = text.split("Fastighetsuppgifter", 1)[1]
+    desc = _html.unescape(desc[:2500]).strip() if desc else _title_from_slug(slug)
+
+    image_url = img.get("contentUrl") or img.get("url") or rel.get("thumbnailUrl")
+    ha = _num(areal_ha.group(1)) if areal_ha else None
+
+    return {
+        "id": f"areal:{slug}",
+        "url": url,
+        "source": "areal",
+        "type": (objtyp.group(1).strip() if objtyp else None) or "Skog",
+        "price": int(_num(price.group(1))) if price and _num(price.group(1)) else None,
+        "plot_area": ha * 10000 if ha else None,
+        "forest_ha": ha,
+        "timber_m3sk": _num(timber.group(1)) if timber else None,
+        "municipality": kommun.group(1).strip() if kommun else None,
+        "county": county,
+        "title": title,
+        "description": desc,
+        "image_url": image_url,
+        "_area": _title_from_slug(slug).split()[0] if slug else None,  # geocode hint
+        "raw": {"slug": slug, "ld_name": rel.get("name")},
+    }
+
+
+def index_object_urls(client: BrowserClient, max_pages: int, max_age: Optional[float]) -> list[str]:
+    urls: dict[str, None] = {}
+    for page in range(1, max_pages + 1):
+        url = INDEX if page == 1 else f"{INDEX}page/{page}/"
+        try:
+            html = client.get(url, max_age_seconds=max_age)
+        except FetchBlocked as exc:
+            print(f"[areal index p{page}] blocked: {exc}")
+            break
+        found = _OBJ_HREF.findall(html)
+        new = [u for u in found if u not in urls]
+        for u in found:
+            urls[u] = None
+        print(f"[areal index p{page}] {len(new)} new object urls (total {len(urls)})")
+        if not new:
+            break
+    return list(urls)
+
+
+def ingest(
+    cfg: Config,
+    db: Database,
+    *,
+    max_listings: Optional[int] = None,
+    max_pages: int = 20,
+    refresh: bool = False,
+) -> dict[str, int]:
+    """Fetch Areal objects, geocode, and upsert into the shared listings table."""
+    counts = {"urls": 0, "parsed": 0, "geocoded": 0, "blocked": 0}
+    max_age = None if refresh else 24 * 3600
+
+    client = BrowserClient(cfg.fetch, cfg.cache_dir, render=True)
+    with client:
+        urls = index_object_urls(client, max_pages, max_age)
+        counts["urls"] = len(urls)
+        if max_listings:
+            urls = urls[:max_listings]
+        for i, url in enumerate(urls, 1):
+            try:
+                html = client.get(url, max_age_seconds=max_age)
+            except FetchBlocked as exc:
+                print(f"[areal {i}/{len(urls)}] blocked: {exc}")
+                counts["blocked"] += 1
+                continue
+            row = parse_detail(html, url)
+            if not row:
+                continue
+            area = row.pop("_area", None)
+            coords = geocode_place(db, area, row.get("municipality"), GEO_UA)
+            if coords:
+                row["lat"], row["lon"] = coords
+                counts["geocoded"] += 1
+            db.upsert_listing(row)
+            db.conn.commit()
+            counts["parsed"] += 1
+            if i % 10 == 0:
+                print(f"[areal {i}/{len(urls)}] parsed {counts['parsed']}, geocoded {counts['geocoded']}")
+    return counts

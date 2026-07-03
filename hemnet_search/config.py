@@ -35,6 +35,9 @@ class Config:
     ollama_enabled: bool = False
     ollama_url: str = "http://localhost:11434"
     ollama_model: str = "llama3.1"
+    # Extra source: Areal.se (skogs-/lantbruksfastigheter)
+    areal_enabled: bool = True
+    areal_max_pages: int = 20
     db_path: Path = PROJECT_ROOT / "data" / "hemnet.sqlite"
     cache_dir: Path = PROJECT_ROOT / "data" / "cache"
 
@@ -74,6 +77,8 @@ class Config:
             ollama_enabled=bool(ollama_raw.get("enabled", False)),
             ollama_url=ollama_raw.get("url", "http://localhost:11434"),
             ollama_model=ollama_raw.get("model", "llama3.1"),
+            areal_enabled=bool((raw.get("areal") or {}).get("enabled", True)),
+            areal_max_pages=int((raw.get("areal") or {}).get("max_pages", 20)),
             db_path=resolve(paths_raw.get("db", ""), PROJECT_ROOT / "data" / "hemnet.sqlite"),
             cache_dir=resolve(paths_raw.get("cache", ""), PROJECT_ROOT / "data" / "cache"),
         )
