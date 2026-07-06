@@ -70,14 +70,15 @@ def _core_facts(l: dict) -> list[str]:
 
 
 def _decimate(coords: list, max_points: int = 40) -> list:
-    """Thin a polyline for display: keep at most ~max_points evenly-spaced points."""
-    if len(coords) <= max_points:
-        return coords
-    step = -(-len(coords) // max_points)  # ceil
-    thinned = coords[::step]
-    if thinned[-1] != coords[-1]:
-        thinned.append(coords[-1])
-    return thinned
+    """Thin a polyline for display: keep at most ~max_points evenly-spaced points,
+    rounded to 5 decimals (~1 m) — full-precision floats double the JSON payload."""
+    if len(coords) > max_points:
+        step = -(-len(coords) // max_points)  # ceil
+        thinned = coords[::step]
+        if thinned[-1] != coords[-1]:
+            thinned.append(coords[-1])
+        coords = thinned
+    return [[round(lat, 5), round(lon, 5)] for lat, lon in coords]
 
 
 # --------------------------------------------------------------------------
@@ -131,8 +132,8 @@ def _marker(l: dict, thr_ski: float, thr_scooter: float) -> dict:
     near = (ds is not None and ds <= thr_ski) or (dsc is not None and dsc <= thr_scooter)
     return {
         "id": l["id"],
-        "lat": l["lat"],
-        "lon": l["lon"],
+        "lat": round(l["lat"], 5),
+        "lon": round(l["lon"], 5),
         "near": near,
         "popup": _popup_html(l),
     }
@@ -143,7 +144,9 @@ MAP_JS = """
 (function () {
   L.Icon.Default.imagePath = "/static/images/";
   var data = JSON.parse(document.getElementById("markers").textContent || "[]");
-  var map = L.map("map", { scrollWheelZoom: true });
+  // Canvas renderer: thousands of trail polylines + markers as SVG nodes make the
+  // browser crawl; on canvas they draw in one pass.
+  var map = L.map("map", { scrollWheelZoom: true, preferCanvas: true });
   window.hemnetMap = map;
   L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
     maxZoom: 18,
@@ -463,16 +466,24 @@ def create_app(cfg: Config) -> FastAPI:
             return trail_cache[key]
         with Database(cfg.db_path) as db:
             rows = db.trails_in_bbox(s, w, n, e)
+        # Zoom-aware budget: a wide view can't show per-trail detail anyway, so ship
+        # fewer lines with fewer points; zoomed in, ship the full detail.
+        span = max(n - s, e - w)
+        if span >= 4:        # county+ overview
+            cap, max_points = 3000, 12
+        elif span >= 1.5:    # region
+            cap, max_points = 6000, 25
+        else:                # local
+            cap, max_points = 8000, 40
         # If the view holds more trails than we want to ship, sample EVENLY across
         # them (not the first N) so coverage is spread over the whole map, not a belt.
-        cap = 8000
         if len(rows) > cap:
             step = -(-len(rows) // cap)  # ceil
             rows = rows[::step]
         out: dict[str, list] = {"ski": [], "scooter": [], "downhill": [], "lift": []}
         for t in rows:
             if t["kind"] in out:
-                out[t["kind"]].append(_decimate(t["coords"]))
+                out[t["kind"]].append(_decimate(t["coords"], max_points))
         if len(trail_cache) > 64:
             trail_cache.clear()
         trail_cache[key] = out
