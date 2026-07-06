@@ -99,13 +99,12 @@ def embed_new(
     encode_fn: EncodeFn = encode or embedder.encode_passages  # type: ignore[assignment]
 
     todo: list[tuple[str, str, str]] = []  # (listing_id, text, hash)
-    for row in db.all_listings():
+    for row in db.listings_for_embedding():
         text = listing_text(dict(row))
         if not text:
             continue
         h = text_hash(text)
-        meta = db.get_embedding_meta(row["id"])
-        if meta and meta["model"] == model_name and meta["source_hash"] == h:
+        if row["emb_model"] == model_name and row["source_hash"] == h:
             continue  # unchanged
         todo.append((row["id"], text, h))
 

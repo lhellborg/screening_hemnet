@@ -104,6 +104,10 @@ class Database:
         self.conn = sqlite3.connect(self.path)
         self.conn.row_factory = sqlite3.Row
         self.conn.execute("PRAGMA foreign_keys = ON")
+        # WAL lets the web UI read while an ingest writes; busy_timeout rides out
+        # the brief moments a writer still holds the lock.
+        self.conn.execute("PRAGMA journal_mode = WAL")
+        self.conn.execute("PRAGMA busy_timeout = 5000")
         self.conn.executescript(SCHEMA)
         self._migrate()
         self.conn.commit()
@@ -362,6 +366,15 @@ class Database:
         return self.conn.execute("SELECT * FROM trails").fetchall()
 
     # -- embeddings ---------------------------------------------------------
+    def listings_for_embedding(self) -> list[sqlite3.Row]:
+        """The text fields we embed plus any stored embedding's (model, hash),
+        in one query — instead of a per-listing meta lookup over SELECT *."""
+        return self.conn.execute(
+            "SELECT l.id, l.title, l.type, l.municipality, l.county, l.description, "
+            "e.model AS emb_model, e.source_hash "
+            "FROM listings l LEFT JOIN embeddings e ON e.listing_id = l.id"
+        ).fetchall()
+
     def get_embedding_meta(self, listing_id: str) -> Optional[sqlite3.Row]:
         return self.conn.execute(
             "SELECT listing_id, model, dim, source_hash FROM embeddings WHERE listing_id = ?",
