@@ -23,6 +23,8 @@ class FetchConfig:
     max_pages_per_search: int = 50
     backend: str = "httpx"            # "httpx" (fast) or "playwright" (passes JS challenges)
     browser_wait_seconds: float = 20.0  # max wait for an anti-bot challenge to clear
+    listing_refresh_days: float = 7.0   # skip re-fetching a listing seen this recently
+    listing_refresh_quota: int = 10     # ...but refresh this many of the oldest per run
 
 
 @dataclass
@@ -72,6 +74,8 @@ class Config:
                 max_pages_per_search=int(fetch_raw.get("max_pages_per_search", 50)),
                 backend=str(fetch_raw.get("backend", "httpx")),
                 browser_wait_seconds=float(fetch_raw.get("browser_wait_seconds", 20.0)),
+                listing_refresh_days=float(fetch_raw.get("listing_refresh_days", 7.0)),
+                listing_refresh_quota=int(fetch_raw.get("listing_refresh_quota", 10)),
             ),
             embeddings_model=emb_raw.get("model", cls.embeddings_model),
             ollama_enabled=bool(ollama_raw.get("enabled", False)),

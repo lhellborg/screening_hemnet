@@ -35,6 +35,8 @@ CREATE TABLE IF NOT EXISTS listings (
     forest_ha     REAL,                      -- skogsmark/areal (hektar), best-effort
     timber_m3sk   REAL,                      -- virkesförråd (m³sk), best-effort
     dup_of        TEXT,                      -- id of the kept listing this one duplicates
+    enrich_attempts INTEGER NOT NULL DEFAULT 0,  -- broker-page enrich tries without a taxeringsvärde
+    enrich_last_at  TEXT,
     first_seen    TEXT NOT NULL,
     last_seen     TEXT NOT NULL,
     raw_json      TEXT                       -- full original payload
@@ -120,6 +122,8 @@ class Database:
             ("forest_ha", "REAL"),
             ("timber_m3sk", "REAL"),
             ("dup_of", "TEXT"),
+            ("enrich_attempts", "INTEGER NOT NULL DEFAULT 0"),
+            ("enrich_last_at", "TEXT"),
         ):
             if name not in cols:
                 self.conn.execute(f"ALTER TABLE listings ADD COLUMN {name} {decl}")
@@ -210,6 +214,19 @@ class Database:
     def all_listings(self) -> list[sqlite3.Row]:
         return self.conn.execute("SELECT * FROM listings").fetchall()
 
+    def listing_seen_map(self) -> dict[str, str]:
+        """id -> last_seen for every stored listing (to skip re-fetching fresh ones)."""
+        return {
+            r["id"]: r["last_seen"]
+            for r in self.conn.execute("SELECT id, last_seen FROM listings")
+        }
+
+    def touch_listing(self, listing_id: str) -> None:
+        """Refresh last_seen without re-fetching (the listing showed up in search results)."""
+        self.conn.execute(
+            "UPDATE listings SET last_seen = ? WHERE id = ?", (now_iso(), listing_id)
+        )
+
     def listings_with_coords(self) -> list[sqlite3.Row]:
         return self.conn.execute(
             "SELECT id, lat, lon FROM listings WHERE lat IS NOT NULL AND lon IS NOT NULL"
@@ -297,11 +314,23 @@ class Database:
             (forest_ha, timber_m3sk, primary_id),
         )
 
-    def listings_needing_taxering(self) -> list[sqlite3.Row]:
-        return self.conn.execute(
-            "SELECT id, broker_url, type, title FROM listings "
-            "WHERE broker_url IS NOT NULL AND taxeringsvarde IS NULL"
-        ).fetchall()
+    def listings_needing_taxering(self, max_attempts: Optional[int] = 3) -> list[sqlite3.Row]:
+        """Listings whose broker page might yield a taxeringsvärde. Pages that were
+        checked `max_attempts` times without one are given up on (None = no limit)."""
+        sql = ("SELECT id, broker_url, type, title FROM listings "
+               "WHERE broker_url IS NOT NULL AND taxeringsvarde IS NULL")
+        params: list = []
+        if max_attempts is not None:
+            sql += " AND enrich_attempts < ?"
+            params.append(max_attempts)
+        return self.conn.execute(sql, params).fetchall()
+
+    def record_enrich_attempt(self, listing_id: str) -> None:
+        self.conn.execute(
+            "UPDATE listings SET enrich_attempts = enrich_attempts + 1, "
+            "enrich_last_at = ? WHERE id = ?",
+            (now_iso(), listing_id),
+        )
 
     # -- geo ----------------------------------------------------------------
     def set_geo(self, listing_id: str, dist_ski_m: Optional[float], dist_scooter_m: Optional[float]) -> None:

@@ -38,6 +38,8 @@ fetch:
   max_retries: 4
   respect_robots: true
   max_pages_per_search: 50   # safety cap on pagination
+  listing_refresh_days: 7    # skip re-fetching a listing seen this recently...
+  listing_refresh_quota: 10  # ...except the N oldest per run (so prices still update)
 
 # --- Embeddings (local, free) ----------------------------------------------
 embeddings:
