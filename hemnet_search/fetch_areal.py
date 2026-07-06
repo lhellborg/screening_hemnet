@@ -1,9 +1,11 @@
 """Fetch and parse skogs-/lantbruksfastigheter from Areal.se.
 
 Areal is a WordPress site with no property REST API, so we read the public pages
-(via the shared BrowserClient) and parse the rendered facts. Areal publishes no
-coordinates, so we geocode the area/kommun to an approximate position. Objects are
-upserted into the same `listings` table as Hemnet, tagged `source = 'areal'`.
+and parse the facts. The pages are server-rendered, so plain httpx works; a headless
+browser is used only as a per-URL fallback if a page comes back without its facts
+(e.g. an anti-bot interstitial). Areal publishes no coordinates, so we geocode the
+area/kommun to an approximate position. Objects are upserted into the same
+`listings` table as Hemnet, tagged `source = 'areal'`.
 """
 
 from __future__ import annotations
@@ -13,15 +15,17 @@ import json
 import re
 from typing import Any, Optional
 
-from .browser import BrowserClient
 from .config import Config
 from .db import Database
 from .geocode import geocode_place
-from .http import FetchBlocked
+from .http import FetchBlocked, PoliteClient
 
 BASE = "https://areal.se"
 SITEMAP = BASE + "/fastighet-sitemap.xml"
 GEO_UA = "hemnet-search/0.1 (personal, non-commercial)"
+# The sitemap is newest-first and its tail is history: after this many consecutive
+# sold/inactive objects there is nothing active further down — stop.
+SOLD_STREAK_STOP = 25
 
 _OBJ_HREF = re.compile(r'href="(https?://areal\.se/fastighet/[^"#?]+?)"')
 # Swedish counties (landskap/län tokens as they appear in slugs).
@@ -170,6 +174,12 @@ def sitemap_urls(user_agent: str) -> list[str]:
     return [u for u, _ in entries]
 
 
+def _has_facts(html: str) -> bool:
+    """True if the page carries its content (facts block / structured data) — i.e.
+    it is a real Areal page, not an anti-bot interstitial or an empty shell."""
+    return "application/ld+json" in html or "Kommun:" in _text(html)
+
+
 def ingest(
     cfg: Config,
     db: Database,
@@ -179,7 +189,7 @@ def ingest(
 ) -> dict[str, int]:
     """Fetch active Areal objects (from the sitemap, newest first), geocode, and
     upsert into the shared listings table. Sold/inactive objects (no active price)
-    are skipped."""
+    are skipped; after a long streak of them we're past the active inventory and stop."""
     counts = {"urls": 0, "parsed": 0, "geocoded": 0, "sold_skipped": 0, "blocked": 0}
     max_age = None if refresh else 24 * 3600
 
@@ -189,19 +199,42 @@ def ingest(
     if max_listings:
         urls = urls[:max_listings]
 
-    client = BrowserClient(cfg.fetch, cfg.cache_dir, render=True)
-    with client:
+    plain = PoliteClient(cfg.fetch, cfg.cache_dir)
+    browser = None  # launched only if a page needs rendering
+
+    def fetch_rendered(url: str) -> str:
+        nonlocal browser
+        if browser is None:
+            from .browser import BrowserClient
+
+            browser = BrowserClient(cfg.fetch, cfg.cache_dir, render=True)
+        # Bypass the cache: the cached copy is the factless page we just rejected.
+        return browser.get(url, use_cache=False)
+
+    sold_streak = 0
+    try:
         for i, url in enumerate(urls, 1):
             try:
-                html = client.get(url, max_age_seconds=max_age)
-            except FetchBlocked as exc:
-                print(f"[areal {i}/{len(urls)}] blocked: {exc}")
-                counts["blocked"] += 1
-                continue
+                html = plain.get(url, max_age_seconds=max_age)
+                if not _has_facts(html):
+                    html = fetch_rendered(url)
+            except FetchBlocked:
+                try:
+                    html = fetch_rendered(url)
+                except FetchBlocked as exc:
+                    print(f"[areal {i}/{len(urls)}] blocked: {exc}")
+                    counts["blocked"] += 1
+                    continue
             row = parse_detail(html, url)
             if not row:
                 counts["sold_skipped"] += 1  # no active price → sold/inactive
+                sold_streak += 1
+                if sold_streak >= SOLD_STREAK_STOP:
+                    print(f"[areal] {sold_streak} sold in a row after {i} urls — "
+                          "past the active inventory, stopping")
+                    break
                 continue
+            sold_streak = 0
             area = row.pop("_area", None)
             coords = geocode_place(db, area, row.get("municipality"), GEO_UA)
             if coords:
@@ -212,4 +245,8 @@ def ingest(
             counts["parsed"] += 1
             if i % 10 == 0:
                 print(f"[areal {i}/{len(urls)}] parsed {counts['parsed']}, geocoded {counts['geocoded']}")
+    finally:
+        plain.close()
+        if browser is not None:
+            browser.close()
     return counts
