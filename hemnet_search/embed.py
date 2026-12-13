@@ -60,6 +60,16 @@ class Embedder:
 
     def _ensure(self):
         if self._model is None:
+            import os
+
+            # The model is downloaded once and cached locally; on later runs
+            # skip the network "check for updates" call entirely. That call
+            # fails hard (not a soft fallback-to-cache) on networks where
+            # huggingface.co is blocked or MITM'd by a corporate proxy, which
+            # otherwise takes down embedding even though the cache is fine.
+            os.environ.setdefault("HF_HUB_OFFLINE", "1")
+            os.environ.setdefault("TRANSFORMERS_OFFLINE", "1")
+
             from sentence_transformers import SentenceTransformer  # heavy import
 
             self._model = SentenceTransformer(self.model_name)
@@ -99,13 +109,12 @@ def embed_new(
     encode_fn: EncodeFn = encode or embedder.encode_passages  # type: ignore[assignment]
 
     todo: list[tuple[str, str, str]] = []  # (listing_id, text, hash)
-    for row in db.all_listings():
+    for row in db.listings_for_embedding():
         text = listing_text(dict(row))
         if not text:
             continue
         h = text_hash(text)
-        meta = db.get_embedding_meta(row["id"])
-        if meta and meta["model"] == model_name and meta["source_hash"] == h:
+        if row["emb_model"] == model_name and row["source_hash"] == h:
             continue  # unchanged
         todo.append((row["id"], text, h))
 

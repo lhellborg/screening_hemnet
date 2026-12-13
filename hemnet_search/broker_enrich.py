@@ -64,9 +64,10 @@ def enrich(
     """Fetch broker pages and fill taxeringsvärde / fastighetsbeteckning where present.
 
     render=True fully renders each page (slower, re-fetches) so values that brokers
-    load via JavaScript are captured.
+    load via JavaScript are captured. Pages checked 3 times without a taxeringsvärde
+    are given up on (render mode ignores the cap, so it can retry JS-only brokers).
     """
-    todo = db.listings_needing_taxering()
+    todo = db.listings_needing_taxering(max_attempts=None if render else 3)
     if max_listings:
         todo = todo[:max_listings]
     counts = {"checked": 0, "taxering": 0, "fastighet": 0, "blocked": 0}
@@ -88,11 +89,15 @@ def enrich(
             fast = parse_fastighet(html)
             if tax is not None or fast is not None:
                 db.set_taxering(row["id"], tax, fast)
-                db.conn.commit()
                 if tax is not None:
                     counts["taxering"] += 1
                 if fast is not None:
                     counts["fastighet"] += 1
+            if tax is None:
+                # Still no taxeringsvärde — count the attempt so this page isn't
+                # re-fetched every run forever.
+                db.record_enrich_attempt(row["id"])
+            db.conn.commit()
             if i % 10 == 0:
                 print(f"[broker {i}/{len(todo)}] taxering so far: {counts['taxering']}")
     return counts

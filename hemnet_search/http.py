@@ -20,6 +20,24 @@ import httpx
 
 from .config import FetchConfig
 
+# Cached pages older than this are useless (every consumer's max_age is <=30 days)
+# but were never deleted, so the cache directory grew without bound.
+CACHE_PRUNE_DAYS = 30.0
+
+
+def prune_cache(cache_dir: Path, max_age_days: float = CACHE_PRUNE_DAYS) -> int:
+    """Delete cached pages older than max_age_days. Returns how many were removed."""
+    cutoff = time.time() - max_age_days * 86400
+    removed = 0
+    for f in cache_dir.glob("*.html"):
+        try:
+            if f.stat().st_mtime < cutoff:
+                f.unlink()
+                removed += 1
+        except OSError:
+            continue
+    return removed
+
 
 class FetchBlocked(RuntimeError):
     """Raised when the site refuses the request (e.g. anti-bot challenge / 403)."""
@@ -36,6 +54,7 @@ class _BaseFetcher:
         self.fetch = fetch
         self.cache_dir = cache_dir
         self.cache_dir.mkdir(parents=True, exist_ok=True)
+        prune_cache(self.cache_dir)
         self._last_request = 0.0
         self._robots: dict[str, Optional[urllib.robotparser.RobotFileParser]] = {}
 

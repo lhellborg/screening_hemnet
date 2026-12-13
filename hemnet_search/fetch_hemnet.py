@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import re
+from datetime import datetime, timedelta, timezone
 from typing import Any, Iterable, Iterator, Optional
 from urllib.parse import urlencode
 
@@ -294,6 +295,39 @@ def listing_urls_from_search(html: str) -> list[str]:
 # --------------------------------------------------------------------------
 # Orchestration
 # --------------------------------------------------------------------------
+def _split_fresh(
+    db: Database, urls: list[str], refresh_days: float, quota: int
+) -> tuple[list[str], list[str]]:
+    """Split detail URLs into (fetch, skip_ids). A listing already in the DB and
+    seen within `refresh_days` is skipped — re-fetching every known listing at
+    polite request rates dominates run time. The `quota` oldest of the skippable
+    ones are still fetched so prices keep updating."""
+    seen_map = db.listing_seen_map()
+    cutoff = datetime.now(timezone.utc) - timedelta(days=refresh_days)
+    fetch: list[str] = []
+    fresh: list[tuple[str, str, str]] = []  # (last_seen, url, id)
+    for url in urls:
+        m = _TRAILING_ID_RE.search(url)
+        last = seen_map.get(m.group(1)) if m else None
+        if last is None:
+            fetch.append(url)
+            continue
+        try:
+            seen_at = datetime.fromisoformat(last)
+            if seen_at.tzinfo is None:
+                seen_at = seen_at.replace(tzinfo=timezone.utc)
+        except ValueError:
+            fetch.append(url)
+            continue
+        if seen_at < cutoff:
+            fetch.append(url)
+        else:
+            fresh.append((last, url, m.group(1)))
+    fresh.sort()  # oldest first
+    fetch.extend(url for _, url, _ in fresh[:quota])
+    return fetch, [lid for _, _, lid in fresh[quota:]]
+
+
 def ingest(
     cfg: Config,
     db: Database,
@@ -314,7 +348,7 @@ def ingest(
         )
 
     item_types = cfg.item_types or ["villa"]
-    counts = {"urls": 0, "parsed": 0, "blocked": 0}
+    counts = {"urls": 0, "parsed": 0, "skipped_fresh": 0, "blocked": 0}
     seen: set[str] = set()
     max_age = None if refresh else 24 * 3600  # reuse cache <24h unless --refresh
 
@@ -343,6 +377,19 @@ def ingest(
         targets = list(seen)
         if max_listings:
             targets = targets[:max_listings]
+        if not refresh:
+            targets, still_listed = _split_fresh(
+                db, targets, cfg.fetch.listing_refresh_days, cfg.fetch.listing_refresh_quota
+            )
+            # Skipped listings still appeared in search results — they're still on
+            # the market, so keep their last_seen fresh.
+            for lid in still_listed:
+                db.touch_listing(lid)
+            db.conn.commit()
+            counts["skipped_fresh"] = len(still_listed)
+            if still_listed:
+                print(f"[fetch] skipping {len(still_listed)} recently-seen listings "
+                      f"({len(targets)} to fetch)")
         for i, url in enumerate(targets, 1):
             try:
                 html = client.get(url, max_age_seconds=max_age)
