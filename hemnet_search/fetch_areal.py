@@ -190,8 +190,10 @@ def ingest(
     """Fetch active Areal objects (from the sitemap, newest first), geocode, and
     upsert into the shared listings table. Sold/inactive objects (no active price)
     are skipped; after a long streak of them we're past the active inventory and stop."""
-    counts = {"urls": 0, "parsed": 0, "geocoded": 0, "sold_skipped": 0, "blocked": 0}
+    counts = {"urls": 0, "parsed": 0, "geocoded": 0, "sold_skipped": 0,
+              "region_skipped": 0, "blocked": 0}
     max_age = None if refresh else 24 * 3600
+    focus = set(cfg.focus_counties or [])
 
     urls = sitemap_urls(cfg.fetch.user_agent)
     counts["urls"] = len(urls)
@@ -235,6 +237,11 @@ def ingest(
                     break
                 continue
             sold_streak = 0
+            # Focus on southern Sweden: skip objects with a known non-focus county
+            # (keep unknown-county ones so nothing southern is lost to a parse miss).
+            if focus and row.get("county") and row["county"] not in focus:
+                counts["region_skipped"] += 1
+                continue
             area = row.pop("_area", None)
             coords = geocode_place(db, area, row.get("municipality"), GEO_UA)
             if coords:

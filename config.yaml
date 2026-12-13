@@ -9,21 +9,32 @@
 #   hemnet-search locations "Jämtland"   (resolves names -> ids via Hemnet's autocomplete)
 # then paste the ids here. Counties (län) overlapping the band are listed as a
 # starting point; narrow to municipalities (kommun) if you want a tighter area.
-location_ids: [17759, 17760, 17761, 17762]
-# Dalarna(17759)+Gävleborg(17760)+Västernorrland(17761)+Jämtland(17762) =
-# Gästrikland, Hälsingland, Dalarna, Jämtland, Härjedalen, Medelpad, Ångermanland
+# Götaland (southern Sweden) — all nine counties, to match the specialized brokers.
+location_ids: [17747, 17748, 17749, 17750, 17751, 17752, 17753, 17754, 17755]
 
-# Property types to include (Hemnet `item_types`).
+# Focus the forest brokers on southern Sweden (Götaland). Empty list = whole country.
+focus_counties:
+  - Skåne
+  - Blekinge
+  - Halland
+  - Småland
+  - Öland
+  - Gotland
+  - Östergötland
+  - Västergötland
+  - Bohuslän
+  - Dalsland
+
+# Property types to include (Hemnet `item_types`). Focus: gård/skog (Hemnet's
+# "Gårdar/Skogar" category is item_type `gard`) plus bare plots (skogstomt).
 item_types:
-  - villa
-  - fritidshus
-  - gard            # gård / farm
-  - tomt-mark       # plots
+  - gard            # gård / skog
+  - tomt-mark       # plots / skogstomt
 
 # Geographic bounding box for the OSM trail download, [south, west, north, east]
 # in WGS84 degrees. Default roughly covers the band described above; tighten it
 # to match your location_ids so the Overpass download stays small.
-bbox: [60.0, 12.0, 65.0, 19.5]   # Dalarna/Härjedalen (SW) to Ångermanland coast (NE)
+bbox: [55.3, 11.0, 59.2, 19.5]   # Götaland
 
 # --- Politeness / legality --------------------------------------------------
 fetch:
@@ -56,6 +67,68 @@ ollama:
 areal:
   enabled: true
   max: 150             # objects per run (newest-first from Areal's sitemap; sold are skipped)
+
+# --- Extra source: Ludvig & Co (skog/gård/lantbruk, nationellt) -------------
+# Sweden's largest specialized forest broker. Server-rendered pages + Mspecs PDF
+# prospekt (same skogsbruksplan table format as Areal, so `plan` reads them too).
+ludvig:
+  enabled: true
+  max: 150             # objects per run (from Ludvig's property sitemap)
+
+# --- Extra source: Mäklarhuset (gård/skog i Götaland) -----------------------
+# General broker with some southern forest/farm objects. Skogsbruksplanen är en
+# inskannad bild-PDF som OCR:as i plan-steget (kräver tesseract + svensk språkdata).
+maklarhuset:
+  enabled: true
+  max: 60              # gård-objekt per körning (endast Götaland)
+
+# --- Extra source: Fastighetsbyrån (gård/skog i Götaland) -------------------
+# Stor generell mäklare; gård-kategorin räknas upp per län. Skogsbruksplanen ligger
+# direktlänkad på media.fastighetsbyran.se (kräver Referer, hanteras i plan-steget).
+fastighetsbyran:
+  enabled: true
+  max: 120             # gård/skog-objekt per körning (endast Götaland)
+
+# --- Skogsvärdering (forest valuation) --------------------------------------
+# Estimate the near-term timber harvest (uttag) and its net value from a
+# property's skogsbruksplan (parsed from the broker's PDF prospekt, or an HTML
+# table when present). We read the "Skogens fördelning på huggningsklasser"
+# table (areal + virkesförråd per huggningsklass, and tall/gran/löv %).
+forestry:
+  enabled: true
+  # m³sk (skogskubikmeter, standing incl. bark & top) -> m³fub (fast volume
+  # under bark, the saleable roundwood measure). ~0.84 is a common rule of thumb.
+  m3sk_to_m3fub: 0.84
+
+  # Södra prisindex, Götaland — kr/m³fub (avräkningspris till skogsägare vid
+  # bilväg). VERIFY & TUNE against https://www.sodra.com/sv/se/skogsagare/salja-virke/
+  # These are ~2025–2026 reference levels (Skogsstyrelsens Götaland-statistik).
+  prices:
+    timmer_tall:   990    # sågtimmer tall
+    timmer_gran:  1200    # sågtimmer gran
+    massaved_barr: 640    # massaved barr (tall + gran)
+    massaved_lov:  630    # massaved löv
+
+  # Rotnetto = pris − avverkningskostnad. Cost subtracted per m³fub, by operation.
+  harvest_cost:
+    slutavverkning: 160   # föryngringsavverkning (final felling)
+    gallring:       320   # thinning (lower net per m³)
+
+  # We don't know the exact timmer/massaved split, so we BRACKET the value:
+  #   min = allt uttag värderat som massaved  (floor)
+  #   max = `timmer_share_max` av barrvolymen som sågtimmer, resten massaved  (ceiling)
+  # Löv har praktiskt taget inget sågtimmer och värderas alltid som massaved.
+  timmer_share_max: 0.65
+
+  # Per huggningsklass: hur stor andel av virkesförrådet som tas ut inom
+  # planperioden, vilken kostnadstyp som gäller, och vilket år uttaget infaller
+  # (för att sprida uttaget över rimliga år). S3 = naturvård -> inget uttag.
+  horizon_years: 10
+  classes:
+    S2: {uttag: 1.0,  typ: slutavverkning, year: 1}   # mogen, avverkas nu
+    S1: {uttag: 1.0,  typ: slutavverkning, year: 4}   # avverkningsbar, senare
+    G2: {uttag: 0.35, typ: gallring,       year: 2}   # äldre gallringsskog
+    G1: {uttag: 0.25, typ: gallring,       year: 7}   # normal gallringsskog
 
 # --- Storage ----------------------------------------------------------------
 paths:

@@ -86,6 +86,37 @@ def cmd_areal(args, cfg: Config) -> int:
     return 0
 
 
+def cmd_ludvig(args, cfg: Config) -> int:
+    from . import fetch_ludvig
+
+    with Database(cfg.db_path) as db:
+        counts = fetch_ludvig.ingest(cfg, db, max_listings=args.max or cfg.ludvig_max,
+                                     refresh=args.refresh)
+    print(f"\nludvig done: {counts}")
+    return 0
+
+
+def cmd_maklarhuset(args, cfg: Config) -> int:
+    from . import fetch_maklarhuset
+
+    with Database(cfg.db_path) as db:
+        counts = fetch_maklarhuset.ingest(cfg, db, max_listings=args.max or cfg.maklarhuset_max,
+                                          refresh=args.refresh)
+    print(f"\nmaklarhuset done: {counts}")
+    return 0
+
+
+def cmd_fastighetsbyran(args, cfg: Config) -> int:
+    from . import fetch_fastighetsbyran
+
+    with Database(cfg.db_path) as db:
+        counts = fetch_fastighetsbyran.ingest(cfg, db,
+                                              max_listings=args.max or cfg.fastighetsbyran_max,
+                                              refresh=args.refresh)
+    print(f"\nfastighetsbyran done: {counts}")
+    return 0
+
+
 def cmd_dedup(args, cfg: Config) -> int:
     from .dedup import dedup
 
@@ -105,6 +136,16 @@ def cmd_enrich(args, cfg: Config) -> int:
     return 0
 
 
+def cmd_plan(args, cfg: Config) -> int:
+    from .forestry import run_plan
+
+    with Database(cfg.db_path) as db:
+        print("Parsing skogsbruksplaner (huggningsklasser → near-term uttag, Södra-pris)...")
+        counts = run_plan(cfg, db, max_listings=args.max)
+    print(f"plan done: {counts}")
+    return 0
+
+
 def cmd_ingest(args, cfg: Config) -> int:
     """Run the full pipeline: fetch (Hemnet + Areal) -> geo -> embed."""
     rc = cmd_fetch(args, cfg)
@@ -115,6 +156,23 @@ def cmd_ingest(args, cfg: Config) -> int:
             cmd_areal(args, cfg)
         except Exception as exc:  # a source failure shouldn't abort the pipeline
             print(f"[areal] skipped: {exc}")
+    if cfg.ludvig_enabled:
+        try:
+            cmd_ludvig(args, cfg)
+        except Exception as exc:
+            print(f"[ludvig] skipped: {exc}")
+    if cfg.maklarhuset_enabled:
+        try:
+            cmd_maklarhuset(args, cfg)
+        except Exception as exc:
+            print(f"[maklarhuset] skipped: {exc}")
+    if cfg.fastighetsbyran_enabled:
+        try:
+            cmd_fastighetsbyran(args, cfg)
+        except Exception as exc:
+            print(f"[fastighetsbyran] skipped: {exc}")
+    if any([cfg.areal_enabled, cfg.ludvig_enabled, cfg.maklarhuset_enabled,
+            cfg.fastighetsbyran_enabled]):
         cmd_dedup(args, cfg)
     cmd_geo(args, cfg)
     cmd_embed(args, cfg)
@@ -217,8 +275,27 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--refresh", action="store_true", help="Ignore cache, refetch")
     sp.set_defaults(func=cmd_areal)
 
+    sp = sub.add_parser("ludvig", help="Fetch skog/gård/lantbruk from Ludvig & Co")
+    sp.add_argument("--max", type=int, help="Cap number of objects (for testing)")
+    sp.add_argument("--refresh", action="store_true", help="Ignore cache, refetch")
+    sp.set_defaults(func=cmd_ludvig)
+
+    sp = sub.add_parser("maklarhuset", help="Fetch gård/skog i Götaland från Mäklarhuset")
+    sp.add_argument("--max", type=int, help="Cap number of objects (for testing)")
+    sp.add_argument("--refresh", action="store_true", help="Ignore cache, refetch")
+    sp.set_defaults(func=cmd_maklarhuset)
+
+    sp = sub.add_parser("fastighetsbyran", help="Fetch gård/skog i Götaland från Fastighetsbyrån")
+    sp.add_argument("--max", type=int, help="Cap number of objects (for testing)")
+    sp.add_argument("--refresh", action="store_true", help="Ignore cache, refetch")
+    sp.set_defaults(func=cmd_fastighetsbyran)
+
     sp = sub.add_parser("dedup", help="Flag Areal objects that duplicate a Hemnet object")
     sp.set_defaults(func=cmd_dedup)
+
+    sp = sub.add_parser("plan", help="Parse skogsbruksplaner and estimate near-term timber uttag/value")
+    sp.add_argument("--max", type=int, help="Cap number of listings to process")
+    sp.set_defaults(func=cmd_plan)
 
     sp = sub.add_parser("ingest", help="Full pipeline: fetch (Hemnet+Areal) -> dedup -> geo -> embed")
     sp.add_argument("--max", type=int, help="Cap number of listings (for testing)")

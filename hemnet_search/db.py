@@ -37,6 +37,12 @@ CREATE TABLE IF NOT EXISTS listings (
     dup_of        TEXT,                      -- id of the kept listing this one duplicates
     enrich_attempts INTEGER NOT NULL DEFAULT 0,  -- broker-page enrich tries without a taxeringsvärde
     enrich_last_at  TEXT,
+    harvest_m3sk    REAL,                    -- near-term uttag volume (m³sk) from the skogsbruksplan
+    harvest_net_min INTEGER,                 -- estimated net (rotnetto) SEK, floor (all massaved)
+    harvest_net_max INTEGER,                 -- estimated net (rotnetto) SEK, ceiling (high timmerandel)
+    plan_pdf_url    TEXT,                    -- URL of the parsed skogsbruksplan/prospekt PDF
+    plan_attempts   INTEGER NOT NULL DEFAULT 0,  -- plan-parse tries that found no huggningsklass table
+    plan_parsed_at  TEXT,
     first_seen    TEXT NOT NULL,
     last_seen     TEXT NOT NULL,
     raw_json      TEXT                       -- full original payload
@@ -47,6 +53,18 @@ CREATE TABLE IF NOT EXISTS geo (
     dist_ski_m     REAL,
     dist_scooter_m REAL,
     computed_at    TEXT
+);
+
+CREATE TABLE IF NOT EXISTS forest_plan (
+    listing_id   TEXT NOT NULL REFERENCES listings(id) ON DELETE CASCADE,
+    hkl          TEXT NOT NULL,             -- huggningsklass (K1,K2,R1,R2,G1,G2,S1,S2,S3,E1..)
+    area_ha      REAL,
+    m3sk         REAL,                      -- virkesförråd for the class (total m³sk)
+    m3sk_per_ha  REAL,
+    tall_pct     REAL,
+    gran_pct     REAL,
+    lov_pct      REAL,
+    PRIMARY KEY (listing_id, hkl)
 );
 
 CREATE TABLE IF NOT EXISTS embeddings (
@@ -128,6 +146,12 @@ class Database:
             ("dup_of", "TEXT"),
             ("enrich_attempts", "INTEGER NOT NULL DEFAULT 0"),
             ("enrich_last_at", "TEXT"),
+            ("harvest_m3sk", "REAL"),
+            ("harvest_net_min", "INTEGER"),
+            ("harvest_net_max", "INTEGER"),
+            ("plan_pdf_url", "TEXT"),
+            ("plan_attempts", "INTEGER NOT NULL DEFAULT 0"),
+            ("plan_parsed_at", "TEXT"),
         ):
             if name not in cols:
                 self.conn.execute(f"ALTER TABLE listings ADD COLUMN {name} {decl}")
@@ -243,9 +267,20 @@ class Database:
             "l.living_area, l.plot_area, l.rooms, l.build_year, l.energy_class, "
             "l.fastighet, l.broker_url, l.municipality, l.image_url, l.source, "
             "l.forest_ha, l.timber_m3sk, "
+            "l.harvest_m3sk, l.harvest_net_min, l.harvest_net_max, "
             "g.dist_ski_m, g.dist_scooter_m "
             "FROM listings l LEFT JOIN geo g ON g.listing_id = l.id "
             "WHERE l.lat IS NOT NULL AND l.lon IS NOT NULL AND l.dup_of IS NULL"
+        ).fetchall()
+
+    def valued_listings(self) -> list[sqlite3.Row]:
+        """Non-duplicate listings that have a harvest valuation and a price — the
+        rows the 'Värdelista' tab ranks by kvot (harvest net ÷ price)."""
+        return self.conn.execute(
+            "SELECT id, title, type, source, url, broker_url, municipality, county, price, "
+            "description, forest_ha, harvest_m3sk, harvest_net_min, harvest_net_max "
+            "FROM listings WHERE dup_of IS NULL AND harvest_net_min IS NOT NULL "
+            "AND price IS NOT NULL AND price > 0"
         ).fetchall()
 
     def trails_in_bbox(self, s: float, w: float, n: float, e: float) -> list[dict]:
@@ -335,6 +370,58 @@ class Database:
             "enrich_last_at = ? WHERE id = ?",
             (now_iso(), listing_id),
         )
+
+    # -- forestry / skogsbruksplan -----------------------------------------
+    def listings_needing_plan(self, max_attempts: Optional[int] = 3) -> list[sqlite3.Row]:
+        """Forest-ish listings whose skogsbruksplan hasn't been parsed yet. We look
+        at the listing page (Areal) or the broker page (Hemnet) for a plan PDF.
+        Areal objects come first (specialized forest brokers). Pages tried
+        `max_attempts` times without a huggningsklass table are given up on."""
+        sql = (
+            "SELECT id, url, broker_url, source, type, forest_ha FROM listings "
+            "WHERE dup_of IS NULL AND plan_parsed_at IS NULL "
+            "AND (source = 'areal' OR forest_ha IS NOT NULL "
+            "     OR type LIKE '%kog%' OR type LIKE '%ård%' OR type LIKE '%antbruk%')"
+        )
+        params: list = []
+        if max_attempts is not None:
+            sql += " AND plan_attempts < ?"
+            params.append(max_attempts)
+        # Biggest forests first (across all sources), so the highest-value objects
+        # get a skogsbruksplan before small gård/tomt pages that rarely have one.
+        sql += " ORDER BY forest_ha IS NULL, forest_ha DESC"
+        return self.conn.execute(sql, params).fetchall()
+
+    def replace_forest_plan(self, listing_id: str, rows: list[dict]) -> None:
+        self.conn.execute("DELETE FROM forest_plan WHERE listing_id = ?", (listing_id,))
+        self.conn.executemany(
+            "INSERT INTO forest_plan (listing_id, hkl, area_ha, m3sk, m3sk_per_ha, "
+            "tall_pct, gran_pct, lov_pct) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            [(listing_id, r["hkl"], r.get("area_ha"), r.get("m3sk"),
+              r.get("m3sk_per_ha"), r.get("tall_pct"), r.get("gran_pct"),
+              r.get("lov_pct")) for r in rows],
+        )
+
+    def set_harvest(self, listing_id: str, m3sk: Optional[float],
+                    net_min: Optional[int], net_max: Optional[int],
+                    plan_pdf_url: Optional[str]) -> None:
+        self.conn.execute(
+            "UPDATE listings SET harvest_m3sk = ?, harvest_net_min = ?, "
+            "harvest_net_max = ?, plan_pdf_url = ?, plan_parsed_at = ? WHERE id = ?",
+            (m3sk, net_min, net_max, plan_pdf_url, now_iso(), listing_id),
+        )
+
+    def record_plan_attempt(self, listing_id: str) -> None:
+        self.conn.execute(
+            "UPDATE listings SET plan_attempts = plan_attempts + 1 WHERE id = ?",
+            (listing_id,),
+        )
+
+    def forest_plan_rows(self, listing_id: str) -> list[sqlite3.Row]:
+        return self.conn.execute(
+            "SELECT hkl, area_ha, m3sk, m3sk_per_ha, tall_pct, gran_pct, lov_pct "
+            "FROM forest_plan WHERE listing_id = ?", (listing_id,)
+        ).fetchall()
 
     # -- geo ----------------------------------------------------------------
     def set_geo(self, listing_id: str, dist_ski_m: Optional[float], dist_scooter_m: Optional[float]) -> None:

@@ -60,6 +60,16 @@ class Embedder:
 
     def _ensure(self):
         if self._model is None:
+            import os
+
+            # The model is downloaded once and cached locally; on later runs
+            # skip the network "check for updates" call entirely. That call
+            # fails hard (not a soft fallback-to-cache) on networks where
+            # huggingface.co is blocked or MITM'd by a corporate proxy, which
+            # otherwise takes down embedding even though the cache is fine.
+            os.environ.setdefault("HF_HUB_OFFLINE", "1")
+            os.environ.setdefault("TRANSFORMERS_OFFLINE", "1")
+
             from sentence_transformers import SentenceTransformer  # heavy import
 
             self._model = SentenceTransformer(self.model_name)

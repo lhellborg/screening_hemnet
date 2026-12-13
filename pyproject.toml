@@ -12,6 +12,9 @@ dependencies = [
     "fastapi>=0.110",
     "uvicorn>=0.29",
     "playwright>=1.44",
+    "pdfplumber>=0.11",
+    "pymupdf>=1.24",
+    "pytesseract>=0.3.10",
 ]
 
 [project.scripts]
