@@ -9,21 +9,21 @@
 #   hemnet-search locations "Jämtland"   (resolves names -> ids via Hemnet's autocomplete)
 # then paste the ids here. Counties (län) overlapping the band are listed as a
 # starting point; narrow to municipalities (kommun) if you want a tighter area.
-# Götaland (southern Sweden) — all nine counties, to match the specialized brokers.
-location_ids: [17747, 17748, 17749, 17750, 17751, 17752, 17753, 17754, 17755]
+# Bergslagen — Värmland, Örebro, Västmanland, Dalarna (Hemnet län ids).
+location_ids: [17756, 17757, 17758, 17759]
+# Värmland(17756) Örebro(17757) Västmanland(17758) Dalarna(17759)
 
-# Focus the forest brokers on southern Sweden (Götaland). Empty list = whole country.
+# Focus the forest brokers (Areal, Ludvig, Mäklarhuset, Fastighetsbyrån) on Bergslagen.
+# County/landskap names as the sources label them. Empty list = keep the whole country.
+# Objects with a known county outside this set are skipped at ingest; unknown-county
+# objects are kept. (Götaland objects already in the DB stay; to go back to the south
+# restore the list: Skåne, Blekinge, Halland, Småland, Öland, Gotland, Östergötland,
+# Västergötland, Bohuslän, Dalsland.)
 focus_counties:
-  - Skåne
-  - Blekinge
-  - Halland
-  - Småland
-  - Öland
-  - Gotland
-  - Östergötland
-  - Västergötland
-  - Bohuslän
-  - Dalsland
+  - Västmanland
+  - Närke            # Örebro län
+  - Värmland
+  - Dalarna
 
 # Property types to include (Hemnet `item_types`). Focus: gård/skog (Hemnet's
 # "Gårdar/Skogar" category is item_type `gard`) plus bare plots (skogstomt).
@@ -34,7 +34,7 @@ item_types:
 # Geographic bounding box for the OSM trail download, [south, west, north, east]
 # in WGS84 degrees. Default roughly covers the band described above; tighten it
 # to match your location_ids so the Overpass download stays small.
-bbox: [55.3, 11.0, 59.2, 19.5]   # Götaland
+bbox: [58.5, 12.0, 61.5, 17.5]   # Bergslagen: Närke/Värmland (S) to Dalarna (N)
 
 # --- Politeness / legality --------------------------------------------------
 fetch:
